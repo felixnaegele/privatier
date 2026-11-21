@@ -110,6 +110,12 @@ def sign(sandbox: bool = True) -> None:
             check=True,
         )
     subprocess.run(["codesign", "--verify", "--deep", "--strict", str(APP)], check=True)
+    if sandbox:
+        shown = subprocess.run(["codesign", "-d", "--entitlements", "-", "--xml", str(APP)],
+                               capture_output=True, text=True).stdout
+        if "network" in shown or "app-sandbox" not in shown:
+            sys.exit("The signed app has a network permission or no sandbox. It must have neither: no dmg was made.")
+        print("network permission: none (macOS refuses every connection)")
     print("sandbox:", "ON (App Sandbox entitlements)" if sandbox else "OFF (debug build, not for colleagues)")
     print("app size:", size_of(APP))
 

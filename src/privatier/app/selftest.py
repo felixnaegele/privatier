@@ -26,10 +26,10 @@ ALL_NAMES = TABLE_NAMES + AI_ONLY_NAMES
 
 _MODULES = [
     "pandas", "openpyxl", "pyreadstat", "docx", "pypdf", "cryptography", "numpy",
-    "gliner", "torch", "transformers", "tokenizers", "sentencepiece", "webview",
+    "gliner", "torch", "transformers", "tokenizers", "sentencepiece", "AppKit",
     "privatier.engine", "privatier.handlers.csv_handler", "privatier.handlers.excel_handler",
     "privatier.handlers.spss_handler", "privatier.handlers.docx_handler", "privatier.handlers.pdf_handler",
-    "privatier.handlers.text_handler", "privatier.app.service", "privatier.app.window", "privatier.app.access",
+    "privatier.handlers.text_handler", "privatier.app.service", "privatier.app.native", "privatier.app.access",
 ]
 
 
@@ -146,6 +146,20 @@ def _sandbox_checks(report: _Report) -> None:
     except OSError as exc:
         blocked = exc.errno in (errno.EPERM, errno.EACCES)
     report.check("the app refuses a network connection", blocked)
+    # The same, below Privatier's own block: this asks macOS directly. Without the network permission macOS refuses.
+    import _socket
+
+    try:
+        raw = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+        raw.settimeout(3)
+        try:
+            raw.connect(("1.1.1.1", 443))
+            by_macos = False
+        finally:
+            raw.close()
+    except OSError as exc:
+        by_macos = exc.errno in (errno.EPERM, errno.EACCES)
+    report.check("sandbox: macOS itself refuses a network connection (no network permission)", by_macos)
     try:
         access.app_support_dir().relative_to(Path.home())
         report.check("sandbox: app support folder is inside the container", "Containers" in str(Path.home()))
@@ -191,15 +205,12 @@ def run() -> int:
         writer.write(buffer)
         report.check("pdf library writes a page", buffer.tell() > 100)
 
-        from privatier.app import window
-
-        report.check("window page ui.html is inside the app", (Path(window.__file__).parent / "ui.html").is_file())
         if sys.platform == "darwin":
             try:
-                importlib.import_module("webview.platforms.cocoa")  # the Mac window code (opens nothing)
-                report.check("native Mac window library loads", True)
+                importlib.import_module("privatier.app.native")  # the Mac window code (opens nothing)
+                report.check("native Mac window code loads", True)
             except Exception as exc:
-                report.check("native Mac window library loads", False, f"{type(exc).__name__}: {exc}")
+                report.check("native Mac window code loads", False, f"{type(exc).__name__}: {exc}")
 
         from privatier.detect import gliner_detector
 

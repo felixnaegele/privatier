@@ -28,13 +28,13 @@ software engineer: explain in plain words, recommend rather than list options, a
   mock data, except for tools that only print verdicts.
 - This session type cannot write to `.git`: give the owner the commit and push commands to run in Terminal, naming the
   paths (`git add README.md CLAUDE.md src tests tools`), never `git add .`.
-- The window library cannot be installed from a sandboxed session: test `app/service.py` and `ui.html` here, and let the
-  owner open the real window.
+- The window (`app/native.py`) is built from Apple's controls through PyObjC; there is no web page, and the app has no
+  network permission. `tools/native_demo.py <folder>` draws every screen off-screen with made-up data, and works in a
+  sandboxed session. `tools/native_live_test.py` walks through the real window on screen: run it in the owner's Terminal.
 - Use `.venv/bin/python -m pytest` and `.venv/bin/python -m pip`.
 - The app and the dmg are built with `sh packaging/build_app.sh`. A sandboxed session can build the app and run its
   self-test only without the sandbox (`--no-sandbox`). The sandboxed app cannot start inside a sandboxed session, and
   the dmg cannot be made there: run `sh packaging/build_app.sh` in the owner's Terminal.
-- `tools/ui_demo.py <folder>` writes the screen with made-up data, to look at it in a browser.
 - Findings and their ids hold real values: they go to the screen only, never into a file, log or report.
 
 ## Checks to run after changing the engine
@@ -42,13 +42,22 @@ software engineer: explain in plain words, recommend rather than list options, a
 - `python tools/hard_data.py --ai`, also `hard_data_2.py`, `hard_data_3.py`, `hard_data_en.py` (answer keys: no leaks, no damage)
 - `python tools/compare_stats.py real_testdata --ai` (the same analysis before and after, and after restoring)
 - `python tools/check_uniqueness.py <output>` on a copy, when the levels or the check changed
+- Validation on public made-up data (download once, see `docs/validation.md`): `tools/validate_synthea.py` (tables)
+  and `tools/validate_grascco.py` (German and English letters), each with `--ai`; held-out tables
+  `tools/validate_tables.py` (FEBRL, Mainzelliste, Splink). Held-out letters (SPARCLING-DE, Nemotron-PII): improve
+  rules only on `--split dev`; `--split test` is measured, never looked at for misses.
 
 ## Where the code is
-`identity.py` who is who, and the questions. `transform.py` table rows and free text. `tables.py` headers. `detect/`
+`identity.py` who is who, and the questions. `transform.py` table rows and free text. `tables.py` headers.
+`settle.py` the values settle an ambiguous header. `detect/`
 rules and AI. `birthdates.py` is a birth date column plausible. `handlers/` one file per file type, `excel_formulas.py`
-stored results. `privacy.py` the levels. `review.py` what was found and what the user decided. `outline.py` each file as its columns, for the screen. `project.py` the Privatier folder inside a project. `uniqueness.py` the check and the label. `app/` the desktop app. `packaging/` the app bundle and the dmg.
+stored results. `privacy.py` the levels. `review.py` what was found and what the user decided. `outline.py` each file as its columns, for the screen. `app/native.py` the window. `project.py` the Privatier folder inside a project. `uniqueness.py` the check and the label. `app/` the desktop app. `packaging/` the app bundle and the dmg.
 
 ## Next steps
-1. The owner tries the sandboxed app in the real window: add a folder by dialog and by drag and drop, make a copy, restore.
+1. The owner tries the native window (no WebKit, no network permission): add a folder by dialog and by drag and
+   drop, answer an issue, spot check, make a copy, restore.
 2. Clean-install test of the dmg on a second Mac (Apple chip, macOS 14 or newer).
-3. Ideas the owner has seen but not yet chosen: see the roadmap in `README.md`.
+3. Data protection: the owner takes `docs/datenschutz.md` and `docs/dsfa-vorlage.md` to the data protection officer.
+4. Publishing, side by side: a validation paper (results in `docs/validation.md`; it needs one more data set that
+   played no part in development), and Apple Developer Program, signing, notarisation, then the App Store.
+5. Ideas the owner has seen but not yet chosen: see the roadmap in `README.md`.

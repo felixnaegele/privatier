@@ -72,9 +72,19 @@ class CsvHandler(SameNameMixin):
             out_rows.append([t.header(h) for h in header])
             out_rows.extend(t.row(columns, row) for row in rows[header_at + 1 :])
         if dst is not None:
+            # The copy keeps the file's own layout: line endings, quotes around every field, a last line break.
+            raw = src.read_bytes()
+            ending = "\r\n" if b"\r\n" in raw[:20000] else "\r" if b"\r" in raw[:20000] and b"\n" not in raw[:20000] else "\n"
+            first = text.lstrip("\ufeff").splitlines()[0] if text.strip() else ""
+            fields = first.split(delimiter)
+            quote_all = bool(fields) and all(len(f) >= 2 and f.startswith('"') and f.endswith('"') for f in fields)
             buf = io.StringIO()
-            csv.writer(buf, delimiter=delimiter, lineterminator="\n").writerows(
+            csv.writer(buf, delimiter=delimiter, lineterminator=ending,
+                       quoting=csv.QUOTE_ALL if quote_all else csv.QUOTE_MINIMAL).writerows(
                 [["" if v is None else str(v) for v in r] for r in out_rows]
             )
+            body = buf.getvalue()
+            if not text.endswith(("\n", "\r")) and body.endswith(ending):
+                body = body[: -len(ending)]
             out_encoding = "utf-8-sig" if encoding == "utf-8-sig" else encoding
-            dst.write_text(buf.getvalue(), encoding=out_encoding, errors="replace")
+            dst.write_text(body, encoding=out_encoding, errors="replace", newline="")

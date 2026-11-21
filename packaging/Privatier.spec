@@ -10,9 +10,8 @@ VERSION = re.search(r'__version__\s*=\s*"([^"]+)"', (SRC / "privatier" / "__init
 AI_STAGE = ROOT / "build" / "ai_stage"
 assert (AI_STAGE / "hub").is_dir(), "run packaging/build_app.py (it stages the AI model first)"
 
-# Files are taken from the source tree at build time: window.py, service.py, ui.html and the engine are not copied.
+# Files are taken from the source tree at build time: the window, the service and the engine are not copied.
 datas = [
-    (str(SRC / "privatier" / "app" / "ui.html"), "privatier/app"),  # window.py reads Path(__file__).parent / "ui.html"
     (str(AI_STAGE / "hub"), "ai/hub"),
     (str(AI_STAGE / "legal"), "legal"),
 ]
@@ -26,6 +25,7 @@ excludes = [
     "sphinx", "docutils", "tensorboard", "torchvision", "torchaudio", "torchtext", "caffe2",
     "onnx", "onnxruntime", "tensorflow", "keras", "jax", "flax", "scipy.tests", "numpy.tests",
     "pandas.tests", "reportlab", "dmgbuild", "PyInstaller",
+    "webview", "WebKit",  # the window uses Apple's own controls: no web view, nothing that needs the network
 ]
 
 a = Analysis(

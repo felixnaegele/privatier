@@ -203,6 +203,8 @@ def compare_folder(before: Path, after: Path, label: str) -> int:
         if not path.is_file():
             continue
         relative = path.relative_to(before)
+        if relative.parts and relative.parts[0] == "Privatier":
+            continue  # Privatier's own folder (copies, key) is never read as data, so it has no counterpart
         target = after / relative
         if path.suffix.lower() not in (".xlsx", ".xlsm", ".sav", ".zsav"):
             continue

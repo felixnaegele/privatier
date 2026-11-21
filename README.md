@@ -17,8 +17,10 @@ contains a short note with the steps.
 ### One folder per project
 
 The app runs in the macOS App Sandbox. It can only open the folders you add to it, one folder per project, and macOS
-itself keeps it away from every other folder. The app also refuses every network connection itself: macOS cannot do
-that part, because the window is drawn by WebKit, which needs the network permission to start. There is no "allow access to all files" question:
+itself keeps it away from every other folder. The app has no network permission at all, so macOS itself refuses
+every connection it would try (anyone can check this: `codesign -d --entitlements - /Applications/Privatier.app` lists
+no network entry). The window is built from Apple's own controls, not a web page, which is what makes this possible.
+On top of that the app blocks the network itself as well. There is no "allow access to all files" question:
 adding a folder is the permission, and it holds for that folder only.
 
 Everything Privatier makes goes into one folder named `Privatier` inside the project:
@@ -46,8 +48,8 @@ already has a folder named `Privatier` with your own files in it, the app does n
   column has a tickbox: untick it to keep it as written. A column Privatier leaves alone (shown grey) can be ticked
   too: every value in it then becomes a code. The kind of a column can be corrected in place. A letter has no columns
   and shows one row per kind (names, dates, places). A kept value is your decision: at level 4 it blocks the word
-  "anonymous". The edges between the panes and between the column headings can be dragged to change their width; a
-  double click puts them back.
+  "anonymous". The edges between the panes and between the column headings can be dragged to change their width;
+  the window remembers them.
 - **Spot check.** Type a value that could identify someone and press "Find everywhere". If it is in no file, that is
   the good outcome and nothing changes. If it is still in a file, it is replaced everywhere (by a code like
   `TERM_0001`), and the files are read again, with the local AI if it was off, because the first reading missed it.
@@ -181,6 +183,17 @@ identify anyone comes out exactly as it went in. This table describes level 1.
 A header can be wrong, so Privatier also checks that a birth date column holds birth dates. It asks if the dates
 match another date column, come after a surgery date, lie in the future, or do not fit the age column.
 
+Where a header is ambiguous, the values settle it, without guessing (`settle.py`):
+
+- A column called `Patient` or `Name` whose values are numbers or UUIDs holds IDs: they become ID codes, the same
+  codes as in the ID column of another table.
+- A column called just `Code` is a patient's code, unless another column says who each row is about and many
+  different patients share the same code. Then it is a code for something else (a diagnosis code) and stays.
+- A column called `lat` or `lon` whose values are exact coordinates is where someone lives, and is replaced.
+- Plain decimal numbers (`1234.56`) and whole UUIDs are never read as a phone number or a date.
+
+What you set for a column always counts more.
+
 **File and folder names are never changed**, so that you can keep track of your files. Names and dates in them
 stay: Privatier tells you when a name from the data appears in one, so you can look before you upload.
 
@@ -282,7 +295,7 @@ privatier anonymize sample_project
 - [ ] Add-ons: OCR for scanned PDFs, `.xls`, PowerPoint, optional local LLM double-check
 - [x] Installer for colleagues (dmg, drag to Applications)
 - [x] Review list: keep a value, add a missed word; choose files; restore in the app
-- [x] macOS App Sandbox: one folder per project; the app refuses all network connections
+- [x] macOS App Sandbox: one folder per project; no network permission, so macOS refuses every connection
 - [ ] Clean-install test on a second Mac
 - [ ] Paste mode: protect and restore a piece of text through the clipboard, without files
 - [ ] Key password in the Mac keychain (Touch ID); remember answers per project
@@ -300,8 +313,9 @@ sh packaging/build_app.sh               # dist/Privatier.app, a self-test, then 
 
 `--app-only` and `--dmg-only` run one half, and `--no-sandbox` builds an app without the sandbox for finding errors. The build takes about 6 minutes and the app is about 1.8 GB, most of it
 the AI. `dist/Privatier.app/Contents/MacOS/Privatier --self-test` checks a finished app without opening a window: it
-makes mock files, protects them with the AI, and restores them. `tools/ui_demo.py` shows the screen in a browser
-with made-up data.
+makes mock files, protects them with the AI, and restores them; `--window-test` opens the window for a few seconds.
+`tools/native_demo.py <folder>` draws every screen with made-up data as pictures, without showing a window, and
+`tools/native_live_test.py` walks through the real window (copy and restore) on screen, also with made-up data.
 
 ## For developers
 
@@ -310,6 +324,7 @@ src/privatier/
   detect/       detectors: patterns.py (rules), gliner_detector.py (local AI)
   handlers/     one file per file type; add new file types here
   tables.py     recognising sensitive columns by header
+  settle.py     the values settle an ambiguous header (a "Patient" column of IDs, a shared "Code")
   transform.py  anonymise / restore logic
   identity.py   who is who: telling people apart by name, birth date and ID
   pseudonyms.py consistent codes, known-value propagation
@@ -319,7 +334,7 @@ src/privatier/
   review.py     what was found, and what the user decided about it (keep a value, add a word)
   project.py    the Privatier folder inside a project: key, copies, restored results
   uniqueness.py who can be singled out, what each level would change, when "anonymous" may be said
-  app/          the desktop app: service.py (logic), window.py (the window), ui.html (the screen), projects.py and
+  app/          the desktop app: service.py (logic), native.py (the window, Apple's own controls), projects.py and
                 access.py (the folders the app may open), selftest.py
   engine.py     folder processing, network blocking
   cli.py        command line
@@ -327,6 +342,7 @@ packaging/      builds Privatier.app and the dmg
 tests/          run with: pytest
 tools/          hard_data*.py: messy German and English test data with answer keys; add --ai to use the local model
                 compare_stats.py: proves an analysis gives the same answer before and after, on your own folder
+                validate_*.py: measures Privatier on public made-up data sets, see docs/validation.md
 ```
 
 ## Licence

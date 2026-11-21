@@ -28,6 +28,7 @@ from .identity import name_key
 from .project import MARKER_FILE, is_marked
 from .privacy import LEVELS, MIN_GROUP, UNREAD, Level, _date_of, date_action, is_blank, is_date_object, reduce_value
 from .pseudonyms import TOKEN_RE
+from .settle import NOT_PERSONAL, settle_table
 from .tables import column_key, classify_header, column_role, is_age_column, is_sex_column, is_visit_id, looks_like_date_column
 from .transform import _is_legend_row
 
@@ -101,6 +102,7 @@ class Table:
     columns: list[TableColumn] = field(default_factory=list)
     rows: list[tuple[int, list]] = field(default_factory=list)  # (the row's number, its values)
     problem: str | None = None
+    settled: dict[int, str] = field(default_factory=dict)  # column -> what its values settled (settle.py)
 
     @property
     def title(self) -> str:
@@ -157,6 +159,8 @@ def _classify(header, label, values: list, index: int, answer: str | None) -> Ta
     named = bool(text.strip()) and not text.startswith("Unnamed")
     column = TableColumn(index, text.strip() or f"(column {index + 1})", unnamed=not named)
     category = classify_header(text if named else None, label)
+    if answer == NOT_PERSONAL:  # the values show it is not about a person: judged like any other column
+        category, answer = None, None
     if answer == "KEEP":
         # Left exactly as it is on the user's word. Unless it is a plain measurement, that has to be said.
         column.kept = category is not None or any(
@@ -166,7 +170,7 @@ def _classify(header, label, values: list, index: int, answer: str | None) -> Ta
         category = "DOB"
     elif answer in ("KEEP_DATES", "KEEP"):
         category = None
-    elif answer in ("ID", "PERSON"):  # what the user says a column is counts more than its header
+    elif answer in ("ID", "PERSON", "ADDRESS"):  # what the user says a column is counts more than its header
         category = answer
     if category in ("DOB", "BIRTH_YEAR"):
         column.kind = "birth"
@@ -204,11 +208,12 @@ def _table(file: str, name: str, headers: list, labels: dict, rows: list[list], 
             continue  # "(dd/mm/yyyy)": explains the columns, holds no data
         number += 1
         table.rows.append((number, values))
+    table.settled = settle_table(headers, labels, [v for _, v in table.rows])
     for i in range(width):
         header = headers[i] if i < len(headers) else None
         values = [v[i] for _, v in table.rows if i < len(v) and not is_blank(v[i])]
         table.columns.append(
-            _classify(header, labels.get(header), values, i, (answers or {}).get((file, name, i)))
+            _classify(header, labels.get(header), values, i, (answers or {}).get((file, name, i), table.settled.get(i)))
         )
     return table
 

@@ -64,7 +64,11 @@ _MONTHS = {"januar", "februar", "märz", "april", "mai", "juni", "juli", "august
            "november", "dezember", "frühling", "sommer", "herbst", "winter",
            "may", "january", "february", "march", "june", "july", "october", "december", "spring", "summer", "autumn", "fall"}
 _NAMED_AFTER = re.compile(
-    r"^(?:-(?:krankheit|syndrom|zeichen|reflex|test|score|index|skala|klassifikation|operation|technik|methode)\b"
+    r"^(?:-(?:krankheit|syndrom|zeichen|reflex|test|score|index|skala|klassifikation|operation|technik|methode|raum|pouch|"
+    r"katheter|drainage|lagerung|handgriff|resektion|anastomose|plastik|naht|karzinom|sarkom|parese|krise|demenz|"
+    r"thyreoiditis|bündel|punkt|linie|tumor|fraktur|ulkus|zyste|nerv|kanal|sonde|tubus|ring|klappe|schiene|verband|"
+    r"phänomen|effekt|gesetz|formel|kurve|schema|protokoll|enzephalopathie|lähmung|ödem|zellen|körperchen|"
+    r"II|I|[a-zäöü]+-?(?:resektion|operation))"
     r"|(?:'s|s'|')?\s+(?:disease|syndrome|sign|reflex|test|score|index|scale|classification|operation|procedure|"
     r"technique|method|regression|ring|valve|repair|stitch|krankheit|syndrom|klassifikation)\b)",
     re.IGNORECASE,
@@ -94,6 +98,46 @@ def is_stopword(text: str) -> bool:
     return cleaned in STOPWORDS or cleaned.split(" ")[0] in _NEVER_FIRST
 
 
+_DOSE_AFTER = re.compile(
+    r"\s*\d+(?:[.,]\d+)?\s*(?:mg|µg|ug|mcg|g|ml|l|IE|I\.E\.|E|mmol|mval|mEq|%|Hub|Tbl\.?|Tabl\.?|Kps\.?|Trpf\.?|Tropfen|units?|tabs?)(?![\w])",
+)
+
+
+# Words that can stand next to a name but are never part of one: departments, staff roles, form headings, clinical
+# nouns. Unlike STOPWORDS this holds no surnames (no "Edwards" or "Cox"), so names can safely be trimmed with it.
+NOT_NAME_PARTS = {
+    # departments, specialties and staff roles: they stand next to names in signatures, but are not names
+    "neurologie", "pathologie", "kardiologie", "onkologie", "gastroenterologie", "nephrologie", "urologie",
+    "orthopädie", "hämatologie", "pneumologie", "endokrinologie", "infektiologie", "viszeralchirurgie", "chirurgie",
+    "unfallchirurgie", "intensivmedizin", "innere", "medizin", "psychiatrie", "psychosomatik", "radiologie",
+    "dermatologie", "gynäkologie", "geburtshilfe", "pädiatrie", "geriatrie", "neurogeriatrie", "anästhesie",
+    "anästhesiologie", "rheumatologie", "angiologie", "hepatologie", "diabetologie", "ophthalmologie", "hno",
+    "neurochirurgie", "herzchirurgie", "gefäßchirurgie", "thoraxchirurgie", "nuklearmedizin", "strahlentherapie",
+    "allgemeinmedizin", "palliativmedizin", "notaufnahme", "ambulanz", "station", "abteilung", "institut",
+    "oberarzt", "oberärztin", "stationsarzt", "stationsärztin", "assistenzarzt", "assistenzärztin", "facharzt",
+    "fachärztin", "chefarzt", "chefärztin", "leitender", "leitende", "konsiliararzt", "konsiliarärztin",
+    "weiterbetreuung", "thorax", "abdomen", "colon", "descendens", "ascendens", "transversum", "sigmoideum",
+    # words of forms and headings: "Patient Demographics", "Family Medical History", "Patient Signature"
+    "demographics", "signature", "signatures", "information", "history", "details", "record", "records", "medical",
+    "health", "healthcare", "number", "plan", "plans", "provider", "beneficiary", "form", "consent", "results",
+    "screening", "agreement", "witness", "agent", "services", "management", "intake", "procedure", "insurance",
+    "instructions", "overview", "profile", "identification", "contact", "address", "phone", "email",
+    "cardiology", "neurology", "oncology", "pathology", "radiology", "surgery", "department", "ward", "unit",
+    "primary", "care", "name", "type", "count", "list", "network", "alert", "license", "licence", "certificate",
+    "physician", "physicians", "attending", "resident", "registrar", "clinician", "practitioner",
+    "kreiskrankenhaus", "krankenhaus", "klinikum", "universitätsklinikum", "unfallklinik", "berufsgenossenschaftliche",
+    "kassenärztliche", "vereinigung", "rehaklinik", "rehabilitationsklinik", "pflegeheim", "hospital", "clinic",
+    "aufnahme", "behandlung", "entlassung", "einweisung", "verlegung", "vorstellung", "untersuchung", "therapie",
+    "operation", "diagnose", "anamnese", "epikrise", "befund", "verlauf", "klinik", "praxis", "admission",
+    "discharge", "treatment", "examination", "diagnosis", "summary", "report",
+}
+STOPWORDS |= NOT_NAME_PARTS
+
+
+def is_not_name_part(text: str) -> bool:
+    return " ".join(text.split()).casefold().strip(" .,:;") in NOT_NAME_PARTS
+
+
 def is_ordinary_use(text: str, before: str, after: str) -> bool:
     """"im Mai" or "Lange Zeit": a word that is also a surname, here clearly used as an ordinary word.
 
@@ -101,6 +145,10 @@ def is_ordinary_use(text: str, before: str, after: str) -> bool:
     """
     if _NAMED_AFTER.match(after):
         return True  # "Berger-Krankheit" is a disease, whoever else is called Berger
+    if before.split() and before.split()[-1].casefold() in ("morbus", "m.", "mb.", "mb"):
+        return True  # "Morbus Parkinson" is the disease
+    if _DOSE_AFTER.match(after):
+        return True  # "Magnesiumoxid 300 mg": a medicine with its dose, never a person
     word = text.casefold()
     previous = before.split()[-1].casefold() if before.split() else ""
     following = after.split()[0].casefold().strip(".,;:") if after.split() else ""

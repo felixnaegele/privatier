@@ -145,6 +145,10 @@ def parse_birth_date(value) -> BirthDate | None:
         for year in _centuries(m[3]):
             candidates.add(_iso(year, int(m[2]), int(m[1])))  # day first
             candidates.add(_iso(year, int(m[1]), int(m[2])))  # month first
+    elif m := re.fullmatch(r"((?:19|20)\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])", raw):  # 19560409
+        candidates.add(_iso(int(m[1]), int(m[2]), int(m[3])))
+    elif m := re.fullmatch(r"(0[1-9]|[12]\d|3[01])(0[1-9]|1[0-2])((?:19|20)\d{2})", raw):  # 09041956
+        candidates.add(_iso(int(m[3]), int(m[2]), int(m[1])))
     elif m := _DATE_WORDS_DMY.match(raw):
         if month := _MONTH_NUMBERS.get(m[2].casefold()):
             candidates.add(_iso(int(m[3]), month, int(m[1])))
@@ -307,6 +311,12 @@ class Decisions:
     names_apart: set[tuple] = field(default_factory=set)
     records: dict[tuple, object] = field(default_factory=dict)  # record -> the person it belongs to, None for apart
     mentions: dict[tuple, bool] = field(default_factory=dict)  # (file, name) -> does it refer to that person
+    # What the values of a column settled (settle.py), where the user said nothing. Not the user's answer.
+    found: dict[tuple, str] = field(default_factory=dict)
+
+    def column(self, ref: tuple) -> str | None:
+        """What a column is: the user's answer, else what its values settled."""
+        return self.columns.get(ref) or self.found.get(ref)
 
     def apply(self, question: Question, value: str) -> None:
         if question.kind == "column":

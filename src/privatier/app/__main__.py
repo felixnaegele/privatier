@@ -1,3 +1,3 @@
-from .window import main
+from .native import main
 
 main()

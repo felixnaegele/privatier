@@ -14,14 +14,19 @@ from typing import NamedTuple
 from .birthdates import check_birth_date_column
 from .detect.base import Detector, Span, resolve_overlaps
 from .detect.patterns import _NOT_NAMES, NAME_SEQ, NAME_WORD
-from .detect.stopwords import is_ordinary_use, is_stopword
+from .detect.stopwords import is_ordinary_use, is_stopword, is_not_name_part
+from .detect.stopwords import _NAMED_AFTER
+
+_named_after = _NAMED_AFTER.match
 from .identity import Decisions, Person, Question, Record, Registry, name_key, name_parts, parse_birth_date, surname_first
 from .privacy import LEVELS, UNREAD, is_blank, is_date_object, reduce_value
-from .pseudonyms import GLUED_TOKEN_RE, TOKEN_RE, KnownValueDetector, Pseudonymizer, _normalise, values_to_look_for
+from .settle import NOT_PERSONAL
+from .pseudonyms import GLUED_TOKEN_RE, STRICT_TOKEN_RE, TOKEN_RE, KnownValueDetector, Pseudonymizer, _normalise, values_to_look_for
 from .review import Finding, Review, clean_terms, code_in_words, finding_key, id_of_key
 from .tables import (
     CATEGORY_TO_TYPE,
     classify_header,
+    _norm,
     column_key,
     column_role,
     is_visit_id,
@@ -80,6 +85,8 @@ _MIN_VALUES = 5
 
 
 _NUMBER_AS_TEXT = re.compile(r"\s*[-+]?\d+(?:[.,]\d+)?\s*")
+_DECIMAL = re.compile(r"\s*[-+]?\d+[.,]\d+\s*")
+_UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
 
 class _Profile:
@@ -270,7 +277,7 @@ class ColumnValues:
 
     def add(self, entity_type: str, text) -> None:
         text = " ".join(str(text).split())
-        if not text or TOKEN_RE.fullmatch(text):
+        if not text or STRICT_TOKEN_RE.fullmatch(text):
             return
         key = (entity_type, _normalise(entity_type, text))
         if key not in self._keys:
@@ -358,7 +365,8 @@ class Anonymizer(Transformer):
         self._profiles: dict[tuple, _Profile] = {}
         # What the user says a column is counts for any column, whatever its header or values look like.
         self._column_actions: dict[tuple, str] = {
-            key: answer for key, answer in self.decisions.columns.items() if answer in ("PERSON", "ID")
+            key: answer for key, answer in {**self.decisions.found, **self.decisions.columns}.items()
+            if answer in ("PERSON", "ID")
         }
         self._keep_dates = False
         self._ai_seen: dict[tuple, list] = {} if ai_cache is None else ai_cache
@@ -484,6 +492,8 @@ class Anonymizer(Transformer):
     def column_kind(self, ref: tuple, column: Column, seen_as: str | None, has_findings: bool) -> tuple[str, str]:
         """What a table column is treated as, and what it becomes at level 1. `seen_as` is how the check reads it."""
         action = self._column_actions.get(ref)
+        if column.keep and self.decisions.found.get(ref) == NOT_PERSONAL and ref not in self.decisions.columns:
+            return "PLAIN", "stays as it is: many patients share each value"
         if column.keep:
             return "PLAIN", "stays as it is, as you decided"
         if action in ("PERSON", "ID", "DATE"):
@@ -580,12 +590,16 @@ class Anonymizer(Transformer):
 
     def _answered(self, columns: list[Column]) -> list[Column]:
         """What the user said about a column counts more than its header."""
-        if not self.decisions.columns:
+        if not self.decisions.columns and not self.decisions.found:
             return columns
         return [self._answered_one((self.current_file, self._table, i), column) for i, column in enumerate(columns)]
 
     def _answered_one(self, ref: tuple, column: Column) -> Column:
-        answer = self.decisions.columns.get(ref)
+        answer = self.decisions.column(ref)
+        if answer == NOT_PERSONAL:  # the values show it is not about a person: it stays exactly as it is
+            return column._replace(category=None, role=None, dates=False, keep=True)
+        if answer == "ADDRESS":
+            return column._replace(category="ADDRESS", role=None, dates=False)
         if answer == "DOB":
             return column._replace(category="DOB", dates=False)
         if answer == "KEEP_DATES":
@@ -623,12 +637,12 @@ class Anonymizer(Transformer):
                 continue
             named = bool(p.column.key)
             where = f"{p.label}"
-            answer = self.decisions.columns.get(key)
+            answer = self.decisions.column(key)
             if answer in ("KEEP_DATES", "PERSON", "ID"):
                 self._column_actions[key] = answer
                 if answer == "KEEP_DATES" and self.level.number == 1:
                     self.kept_date_columns.add(where)
-            elif answer in ("DOB", "KEEP"):
+            elif answer in ("DOB", "KEEP", "ADDRESS", NOT_PERSONAL):
                 pass
             elif p.share(p.dates) >= _MOST:
                 if named:
@@ -790,7 +804,8 @@ class Anonymizer(Transformer):
         spans = [
             s
             for s in spans
-            if not TOKEN_RE.fullmatch(s.text) and not _ai_false_alarm(s) and not _ordinary_word(value, s)
+            if not STRICT_TOKEN_RE.fullmatch(s.text) and not _ai_false_alarm(s) and not _ordinary_word(value, s)
+            and not _cuts_through_a_word(value, s)
         ]
         if not self.collecting:
             spans = [_with_given_name(value, s) for s in spans]
@@ -886,12 +901,13 @@ class Anonymizer(Transformer):
         ids: set[tuple[str, str]] = set()
         name_columns: set[tuple] = set()
         birth_columns: set[tuple] = set()
+        parts: dict[str, int] = {}
         for i, value in enumerate(values):
             column = _column_at(columns, i)
             if _blank(value):
                 continue
             text = _cell_text(value).strip()
-            if TOKEN_RE.fullmatch(text):
+            if STRICT_TOKEN_RE.fullmatch(text):
                 continue  # already anonymised
             if column.category == "PERSON" and column.role in _NAME_ROLES:
                 name_columns.add((self.current_file, self._table, i))
@@ -902,12 +918,21 @@ class Anonymizer(Transformer):
                 else:
                     full = text
             elif column.category in ("DOB", "BIRTH_YEAR"):
-                if birth is None and (birth := parse_birth_date(value)) is not None:
+                part = _birth_part(column.key, text)
+                if part:
+                    parts[part] = int(text)
+                    birth_columns.add((self.current_file, self._table, i))
+                elif birth is None and (birth := parse_birth_date(value)) is not None:
                     birth_columns.add((self.current_file, self._table, i))
             elif column.category == "ID" and not column.visit_id:
                 ids.add((column.key, text))
             elif column.role == "gender":
                 gender = _GENDER_WORDS.get(text.casefold())
+        # Day and month of birth in columns of their own: with the year they are the full birth date, which tells two
+        # people with the same name apart.
+        if "day" in parts and "month" in parts and birth is not None and birth.year:
+            joined = parse_birth_date(f"{birth.year:04d}-{parts['month']:02d}-{parts['day']:02d}")
+            birth = joined or birth
         if full and not (first or last) and (split := surname_first(full)):
             first, last = split
         canonical = full or " ".join(p for p in (first, last) if p)
@@ -955,7 +980,7 @@ class Anonymizer(Transformer):
             elif action in ("PERSON", "ID", "DATE") and not _blank(value):
                 text = _cell_text(value).strip()
                 self.columns.add(action, text)
-                if TOKEN_RE.fullmatch(text):
+                if STRICT_TOKEN_RE.fullmatch(text):
                     out.append(value)
                 elif self._kept(finding_key(action, text)):
                     self._note_found(finding_key(action, text), text, "column", kept=True)
@@ -983,9 +1008,36 @@ class Anonymizer(Transformer):
                         self.warnings.append(note)
                 out.append(new)
                 self._keep_dates = self._ai_off = False
+        if not self.collecting:
+            self._file_births_by_row(columns, values, out)
         self._row_person = None
         self._place = None
         return out
+
+    def _file_births_by_row(self, columns: list[Column], values: list, out: list) -> None:
+        """Birth dates became years. The full date also goes into the key under every code of the row (an ID number,
+        an address), so that restoring finds it even when the row names nobody, or one person has two birth dates
+        with the same year. With no code in the row at all, the birth date becomes a code itself."""
+        for i, value in enumerate(values):
+            if _column_at(columns, i).category != "DOB" or _blank(value) or not isinstance(out[i], int):
+                continue
+            birth = parse_birth_date(value)
+            codes = sorted({m.group(0) for cell in out if isinstance(cell, str) for m in STRICT_TOKEN_RE.finditer(cell)})
+            if birth is not None and codes:
+                # Restoring picks the birth date that every code of the row has in common. If another birth date of
+                # the same year already shares all of them, the year could not say which: this cell becomes a code.
+                same_row = self.pseudo.row_births.get("ROW " + " ".join(codes), [])
+                if any(b["year"] == birth.year and b["raw"] != birth.raw for b in same_row):
+                    codes = []
+            if birth is not None and codes:
+                for code in [*codes, "ROW " + " ".join(codes)]:  # each code, and all codes of the row together
+                    filed = self.pseudo.row_births.setdefault(code, [])
+                    if birth.to_dict() not in filed:
+                        filed.append(birth.to_dict())
+            else:
+                token = self.pseudo.token_for("DATE", str(value))
+                self.tokens.add(token)
+                out[i] = token
 
     def _reduced(self, index: int, value, column: Column):
         """What a level does to this cell. UNREAD if nothing, and the cell goes the usual way."""
@@ -1067,7 +1119,7 @@ class Anonymizer(Transformer):
 
     def _person_cell(self, column: Column, value, person: Person | None):
         text = _cell_text(value).strip()
-        if TOKEN_RE.fullmatch(text):
+        if STRICT_TOKEN_RE.fullmatch(text):
             return text
         self.columns.add("PERSON", text)
         if self._kept(finding_key("PERSON", text)):  # the row still tells who it is about, the cell stays
@@ -1105,7 +1157,7 @@ class Anonymizer(Transformer):
         if category in CATEGORY_TO_TYPE:
             etype = CATEGORY_TO_TYPE[category]
             text = _cell_text(value)
-            if TOKEN_RE.fullmatch(text.strip()):
+            if STRICT_TOKEN_RE.fullmatch(text.strip()):
                 return text
             self.columns.add(etype, text.strip())
             if self._kept(finding_key(etype, text.strip())):
@@ -1116,6 +1168,8 @@ class Anonymizer(Transformer):
             self.stats[etype] += 1
             self.tokens.add(token)
             return token
+        if category is None and isinstance(value, str) and (_DECIMAL.fullmatch(value) or _UUID.fullmatch(value.strip())):
+            return value  # a measurement such as 1234.56, or a whole UUID: no part of it is a phone number or a date
         return super().cell(category, value)
 
 
@@ -1170,7 +1224,9 @@ def _ai_false_alarm(span) -> bool:
     text = span.text.strip()
     if len(text) <= 2 or (text.isupper() and len(text) <= 4):
         return True  # abbreviations, not names ("RS", "ICD")
-    return is_stopword(text) or not any(c.isupper() for c in text)
+    words = re.findall(r"[\w'-]+", text)
+    # "Medical Record Number", "Primary Care Provider": a heading made only of common words names nobody
+    return is_stopword(text) or not any(c.isupper() for c in text) or (bool(words) and all(is_not_name_part(w) for w in words))
 
 
 def _only_the_name(value: str, span: Span) -> Span:
@@ -1191,8 +1247,46 @@ def _only_the_name(value: str, span: Span) -> Span:
     return Span(begin, finish, span.entity_type, value[begin:finish], span.source, span.score)
 
 
+_BIRTH_MONTH = re.compile(r"geburts_?monat|geb_?monat|birth_?month|month_?of_?birth|dob_?month")
+_BIRTH_DAY = re.compile(r"geburts_?tag|geb_?tag|birth_?day|day_?of_?birth|dob_?day")
+
+
+def _birth_part(key: str, text: str) -> str | None:
+    """"month" or "day" for a column holding only that part of a birth date ("geburtsmonat": 08)."""
+    if not text.isdigit() or len(text) > 2:
+        return None
+    key = _norm(key or "")
+    if _BIRTH_MONTH.search(key) and 1 <= int(text) <= 12:
+        return "month"
+    if _BIRTH_DAY.search(key) and 1 <= int(text) <= 31:
+        return "day"
+    return None
+
+
+def _cuts_through_a_word(value: str, span: Span) -> bool:
+    """"ENG-MD-20245137": five of the digits are no postcode. A part cut out of a longer word or number is not
+    replaced on its own (a code glued to the rest could not be told apart from it on restoring). A genitive s may
+    follow a name: "Müllers"."""
+    start, end = span.start, span.end
+
+    def same_kind(a: str, b: str) -> bool:  # two digits, or two letters: one word cut in two ("ECV12.3.2015" is not)
+        return (a.isdigit() and b.isdigit()) or (a.isalpha() and b.isalpha())
+
+    if start > 0 and start < len(value) and same_kind(value[start - 1], value[start]):
+        return True
+    if 0 < end < len(value) and same_kind(value[end - 1], value[end]):
+        genitive = value[end] == "s" and (end + 1 == len(value) or not value[end + 1].isalnum())
+        return not genitive
+    return False
+
+
 def _ordinary_word(value: str, span: Span) -> bool:
-    if span.entity_type != "PERSON" or " " in span.text.strip():
+    if " " in span.text.strip():
+        return False
+    if span.entity_type in ("LOCATION", "ORG", "ADDRESS") and span.source in _AI_SOURCES:
+        # "Mainz-Pouch", "Douglas-Raum": a place or name inside a medical term
+        return bool(_named_after(value[span.end : span.end + 20]))
+    if span.entity_type != "PERSON":
         return False
     return is_ordinary_use(span.text.strip(), value[max(0, span.start - 20) : span.start], value[span.end : span.end + 20])
 
@@ -1200,8 +1294,14 @@ def _ordinary_word(value: str, span: Span) -> bool:
 def _has_year(value) -> bool:
     """Whether _year_of can read a year, or has to replace the whole value."""
     return isinstance(value, (dt.date, dt.datetime)) or hasattr(value, "year") or bool(
-        re.search(r"\b(19|20)\d{2}\b", str(value))
+        re.search(r"\b(19|20)\d{2}\b", str(value)) or _COMPACT_DATE.fullmatch(str(value).strip())
     )
+
+
+# 19560409 or 09041956: a date written without separators, as some databases export it
+_COMPACT_DATE = re.compile(
+    r"(?P<a>(?:19|20)\d{2})(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])|(?:0[1-9]|[12]\d|3[01])(?:0[1-9]|1[0-2])(?P<b>(?:19|20)\d{2})"
+)
 
 
 def _year_of(value, anon: Anonymizer):
@@ -1216,6 +1316,8 @@ def _year_of(value, anon: Anonymizer):
     m = re.search(r"\b(19|20)\d{2}\b", str(value))
     if m:
         return int(m.group(0))
+    if c := _COMPACT_DATE.fullmatch(str(value).strip()):
+        return int(c.group("a") or c.group("b"))
     # Unknown format: don't guess, replace completely.
     token = anon.pseudo.token_for("DATE", str(value))
     anon.tokens.add(token)
@@ -1228,6 +1330,7 @@ class Restorer(Transformer):
         self.pseudo = pseudonymizer
         self.unknown: Counter[str] = Counter()
         self._births = {p["token"]: p["births"] for p in pseudonymizer.people}
+        self._row_births = pseudonymizer.row_births
 
     def text(self, value: str) -> str:
         def repl(m: re.Match[str]) -> str:
@@ -1251,8 +1354,11 @@ class Restorer(Transformer):
         restored = TOKEN_RE.sub(repl, value)
 
         def glued(m: re.Match[str]) -> str:
-            original = self.pseudo.original(f"{m.group(1)}_{m.group(2)}")
-            return m.group(0) if original is None else original
+            base = f"{m.group(1)}_{m.group(2)}"
+            if m.group(3) and (original := self.pseudo.original(f"{base}_{m.group(3)}")) is not None:
+                return original
+            original = self.pseudo.original(base)
+            return m.group(0) if original is None else original + m.group(0)[len(base):]
 
         return GLUED_TOKEN_RE.sub(glued, restored)
 
@@ -1262,13 +1368,31 @@ class Restorer(Transformer):
     def row(self, columns: list[Column], values: list) -> list:
         """Birth dates became years. If the row names its person, the full date can come back."""
         births = self._births_in_row(values)
+        by_codes = self._births_by_codes(values)
         out = []
         for i, value in enumerate(values):
             if _column_at(columns, i).category == "DOB" and not _blank(value):
-                out.append(_restored_birth_date(value, births))
+                if isinstance(value, str) and TOKEN_RE.search(value):  # a birth date that could not be read became a code
+                    out.append(Transformer.cell(self, None, value))
+                else:
+                    out.append(_restored_birth_date(value, births, by_codes))
             else:
                 out.append(Transformer.cell(self, None, value))
         return out
+
+    def _births_by_codes(self, values: list) -> list[dict]:
+        """The birth dates filed under exactly this row's codes; else those filed under every code of the row that
+        has any (a results file may have lost some columns)."""
+        codes = sorted({m.group(0).upper() for v in values if isinstance(v, str) for m in TOKEN_RE.finditer(v)})
+        if (exact := self._row_births.get("ROW " + " ".join(codes))) is not None:
+            return exact
+        common = None
+        for code in codes:
+            filed = self._row_births.get(code)
+            if filed is not None:
+                keys = {b["raw"]: b for b in filed}
+                common = keys if common is None else {k: b for k, b in common.items() if k in keys}
+        return list(common.values()) if common else []
 
     def _births_in_row(self, values: list) -> list[dict]:
         people: set[str] = set()
@@ -1279,8 +1403,12 @@ class Restorer(Transformer):
         return [b for token in people for b in self._births.get(token, [])]
 
 
-def _restored_birth_date(value, births: list[dict]):
-    """Only certain if exactly one known birth date of this person fits the year in the cell."""
+def _restored_birth_date(value, births: list[dict], by_codes: list[dict] = ()):
+    """Only certain if exactly one known birth date fits the year in the cell: first of this person, then of the
+    codes of this row."""
     year = _cell_text(value).strip()
-    fitting = [b for b in births if str(b["year"]) == year or any(d.startswith(year) for d in b["dates"])]
-    return fitting[0]["raw"] if len(fitting) == 1 else value
+    for known in (births, by_codes):
+        fitting = {b["raw"]: b for b in known if str(b["year"]) == year or any(d.startswith(year) for d in b["dates"])}
+        if len(fitting) == 1:
+            return next(iter(fitting))
+    return value

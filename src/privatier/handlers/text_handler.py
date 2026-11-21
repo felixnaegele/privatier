@@ -29,6 +29,8 @@ def read_text(path: Path) -> tuple[str, str]:
             continue
         if "\x00" in text:
             break
+        if encoding == "utf-8-sig" and not raw.startswith(b"\xef\xbb\xbf"):
+            encoding = "utf-8"  # written back the way it came: with the mark at the start only if it had one
         return text, encoding
     # Misread text would pass through unchecked, so it is reported, and never copied.
     raise NotPlainTextError("This file could not be read as text, so it was not processed.")
@@ -45,4 +47,4 @@ class TextHandler(SameNameMixin):
         text, encoding = read_text(src)
         result = t.text(text)
         if dst is not None:
-            dst.write_text(result, encoding="utf-8" if encoding == "utf-8-sig" else encoding)
+            dst.write_text(result, encoding=encoding)

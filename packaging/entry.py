@@ -11,8 +11,8 @@ import sys
 
 
 def _no_network() -> None:
-    """The app never uses the network. macOS needs the app to hold the network permission, or the window stays blank
-    (its page is drawn by WebKit, which refuses to start without it). So the app itself refuses every connection."""
+    """The app never uses the network. macOS already refuses it (the app has no network permission); this second
+    block inside the app also covers a copy started outside the sandbox."""
     import errno
     import socket
 
@@ -49,11 +49,11 @@ def main() -> None:
         from privatier.app import selftest
 
         sys.exit(selftest.run())
-    from privatier.app import window
+    from privatier.app import native
 
     if "--window-test" in sys.argv[1:]:
-        sys.exit(window.window_test())
-    window.main()
+        sys.exit(native.window_test())
+    native.main()
 
 
 if __name__ == "__main__":

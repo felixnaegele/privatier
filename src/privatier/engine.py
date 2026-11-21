@@ -170,6 +170,17 @@ def _anonymizer(
     return Anonymizer(pseudo, detectors, link_by_name, plan, decisions, ai_cache, review)
 
 
+def _settle(input_dir: Path, decisions: Decisions, only) -> list:
+    """What the values of each table column settle where the header is ambiguous (settle.py). The user's answers win."""
+    tables, _ = read_tables(input_dir, decisions.columns, only)
+    decisions.found = {
+        (t.file, t.name, i): answer
+        for t in tables for i, answer in t.settled.items()
+        if (t.file, t.name, i) not in decisions.columns
+    }
+    return tables
+
+
 def scan_folder(
     input_dir: Path,
     use_ai: bool = False,
@@ -186,10 +197,12 @@ def scan_folder(
     input_dir = Path(input_dir).resolve()
     if not input_dir.is_dir():
         raise FileNotFoundError(f"Folder not found: {input_dir}")
+    decisions = decisions or Decisions()
     with offline():
         if detectors is None:
             detectors = build_detectors(use_ai)
         files = select_files(input_dir, only)
+        _settle(input_dir, decisions, only)
         anon = _anonymizer(Pseudonymizer(), detectors, link_by_name, None, decisions, ai_cache, review, files, input_dir)
         _first_pass(anon, files, input_dir)
         warnings: list[tuple[str, str]] = []
@@ -205,7 +218,7 @@ def scan_folder(
                 continue
             anon.file_done()
             warnings.extend((anon.current_file, w) for w in anon.warnings)
-        tables, others = read_tables(input_dir, (decisions or Decisions()).columns, only)
+        tables, others = read_tables(input_dir, decisions.columns, only)
         named = _named_files(anon.pseudo, files, input_dir, anon.terms)
     return Scan(
         input_dir, tables, others, list(anon.registry.questions.values()), warnings, named,
@@ -276,9 +289,9 @@ def anonymize_folder(
         with offline():  # the AI model must load from disk only
             detectors = build_detectors(use_ai)
     plan = None
+    with offline():
+        tables = _settle(input_dir, decisions, only)
     if level > 1:
-        with offline():
-            tables, _ = read_tables(input_dir, decisions.columns, only)
         plan = build_plan(tables, level, extra_columns, keep_text)
     work_dir.mkdir(parents=True, exist_ok=True)  # only once everything is ready
     with offline():
@@ -343,7 +356,7 @@ def anonymize_folder(
             except Exception as exc:  # never leave a half-written file behind
                 dst.unlink(missing_ok=True)
                 summary.errors.append((str(rel), str(exc)))
-                audit.write("file_error", file=str(rel), handler=handler.name, error=str(exc), sha256=sha256(path))
+                audit.write("file_error", file=str(rel), handler=handler.name, error=type(exc).__name__, sha256=sha256(path))  # the kind only: a message can quote a cell
                 continue
             anon.file_done()
             summary.processed.append(str(rel))
@@ -502,7 +515,7 @@ def restore_folder(
             except Exception as exc:
                 dst.unlink(missing_ok=True)
                 summary.errors.append((str(rel), str(exc)))
-                audit.write("file_error", file=str(rel), error=str(exc))
+                audit.write("file_error", file=str(rel), error=type(exc).__name__)  # the kind only: a message can quote a cell
                 continue
             summary.processed.append(str(rel))
             summary.counts.update(restorer.stats)

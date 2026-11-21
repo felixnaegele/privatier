@@ -39,7 +39,10 @@ def _normalise(entity_type: str, value: str) -> str:
 
 
 # A date glued to a word ("ECV12.3.2015") gives a code glued to a word: ECVDATE_0005, DATE_0005Reflux.
-GLUED_TOKEN_RE = re.compile(rf"({'|'.join(TOKEN_TYPES)})_(\d{{4}})(?!\d)")
+# Only the exact form Privatier writes. Restoring accepts the looser forms above ("Person 0001", which an AI may write);
+# making a copy must not, or a real value such as the address "Location 6656" would pass as a code and be kept.
+STRICT_TOKEN_RE = re.compile(rf"({'|'.join(TOKEN_TYPES)})_(\d{{4,}})(?:_([A-Z]\d*))?")
+GLUED_TOKEN_RE = re.compile(rf"({'|'.join(TOKEN_TYPES)})_(\d{{4}})(?!\d)(?:_([A-Z]\d*))?")
 
 
 class Pseudonymizer:
@@ -51,6 +54,9 @@ class Pseudonymizer:
         self._counters: dict[str, int] = {t: 0 for t in TOKEN_TYPES}
         self._forms: dict[tuple[str, str], str] = {}  # (base token, exact text) -> token
         self.people: list[dict] = []  # who is who, see identity.py
+        # Full birth dates of rows that name no person: kept under another code of the row (an ID), so that the year
+        # in the copy can become the full date again.
+        self.row_births: dict[str, list[dict]] = {}
 
     # -- assigning tokens ------------------------------------------------------
     def _new_token(self, entity_type: str, original: str) -> str:
@@ -82,8 +88,9 @@ class Pseudonymizer:
         return self._new_token("PERSON", canonical)
 
     def form_of(self, base: str, text: str, form: str = "V") -> str:
-        """The code for this exact spelling, so that restoring gives back what was written."""
-        text = " ".join(str(text).split())
+        """The code for this exact spelling, so that restoring gives back what was written: also a line break or a tab
+        inside a value (an address over two lines) comes back as it was."""
+        text = str(text)
         if text == self._token_to_original[base]:
             return base
         token = self._forms.get((base, text))
@@ -118,12 +125,14 @@ class Pseudonymizer:
                 for t, o in self._token_to_original.items()
             ],
             "people": self.people,
+            "row_births": self.row_births,
         }
 
     @classmethod
     def from_dict(cls, data: dict) -> Pseudonymizer:
         p = cls()
         p.people = data.get("people", [])
+        p.row_births = data.get("row_births", {})
         person_tokens = {person["token"] for person in p.people}
         for e in data["entries"]:
             token, etype, original = e["token"], e["type"], e["original"]

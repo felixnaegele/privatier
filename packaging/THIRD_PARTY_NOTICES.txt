@@ -40,7 +40,6 @@ python-docx                  MIT                                      https://gi
 lxml                         BSD-3-Clause                             https://lxml.de
 pypdf                        BSD-3-Clause                             https://github.com/py-pdf/pypdf
 cryptography                 Apache-2.0 or BSD-3-Clause               https://github.com/pyca/cryptography
-pywebview                    BSD-3-Clause                             https://pywebview.flowrl.com
 PyObjC                       MIT                                      https://github.com/ronaldoussoren/pyobjc
 PyYAML, regex, tqdm, filelock, fsspec, networkx, sympy, jinja2, packaging, typing_extensions and further
 small helper libraries: BSD, MIT, Apache-2.0 or PSF licences, as stated in each package.

@@ -12,7 +12,7 @@ import os
 import sys
 from pathlib import Path
 
-try:  # pywebview brings pyobjc along on the Mac; elsewhere this is simply absent
+try:  # PyObjC (the window's link to Apple's controls) on the Mac; elsewhere this is simply absent
     from Foundation import (
         NSURL,
         NSURLBookmarkCreationWithSecurityScope,
